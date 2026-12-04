@@ -74,6 +74,11 @@ function makeEnvironment(options = {}) {
     'opacity-value', 'status', 'stage', 'layer-ref', 'layer-try',
     'transform-info', 'info-scale', 'info-rotate', 'info-translate',
     'info-residual',
+    // shift handover card UI (app.js binds these at load)
+    'card-download', 'card-open-btn', 'card-open', 'batch-pick-btn',
+    'batch-files', 'handover-panel', 'handover-meta', 'handover-slots',
+    'card-restore-pair', 'batch-status', 'handover-log',
+    'handover-ref', 'handover-try',
   ];
   const elements = new Map(ids.map((id) => [id, makeElement(id)]));
   elements.get('stage').parentElement = { clientWidth: 800 };

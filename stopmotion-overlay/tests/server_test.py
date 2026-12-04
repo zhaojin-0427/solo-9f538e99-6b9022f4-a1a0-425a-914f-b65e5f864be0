@@ -90,6 +90,27 @@ def test_endpoint_happy_path_and_errors():
     resp = client.get("/")
     assert resp.status_code == 200
     assert "叠图对位".encode() in resp.data
+    # The shift-handover card controls must be present on the served page.
+    for marker in (
+        "接班卡",
+        'id="card-download"',
+        'id="card-open"',
+        'id="batch-files"',
+        'id="handover-panel"',
+        'id="handover-slots"',
+        'id="handover-log"',
+        "overlay-core.js",
+        "app.js",
+    ):
+        assert marker.encode() in resp.data, "missing page marker: " + marker
+
+    for asset in ("/static/app.js", "/static/overlay-core.js", "/static/styles.css"):
+        ar = client.get(asset)
+        assert ar.status_code == 200, asset
+    app_js = client.get("/static/app.js").data.decode("utf-8")
+    core_js = client.get("/static/overlay-core.js").data.decode("utf-8")
+    assert "openCardText" in app_js and "ingestBatch" in app_js
+    assert "stopmotion-overlay-handover-card" in core_js and "sha256Hex" in core_js
 
     good = make_png(12, 9)
     resp = client.post(

@@ -183,6 +183,271 @@
     'server-error': '服务端校验失败，请稍后重试',
   };
 
+  // =======================================================================
+  // 接班卡（shift handover card）
+  //
+  // The card is the only artifact handed between shifts. Per image slot it
+  // stores EXACTLY three things: the original file name, the SHA-256 content
+  // checksum of the file bytes, and the mark coordinates in that original
+  // image's full-resolution pixel space. No pixels, no dimensions, no transform
+  // and no UI state are embedded: the successor re-imports PNGs in batches and
+  // identity is decided by content checksum, never by file name.
+  // =======================================================================
+
+  const CARD_FORMAT = 'stopmotion-overlay-handover-card';
+  const CARD_VERSION = 1;
+
+  // Canonical slot order. `scope` says whether the entry belongs to the pair
+  // already swapped onto the stage (committed) or to one of the two not-yet
+  // submitted picker columns (pending). `role` maps to the ref/try panels.
+  const CARD_SLOTS = [
+    { key: 'committed:ref', scope: 'committed', role: 'ref', labelZh: '已换上的图对 · 参考帧' },
+    { key: 'committed:try', scope: 'committed', role: 'try', labelZh: '已换上的图对 · 试拍帧' },
+    { key: 'pending:ref', scope: 'pending', role: 'ref', labelZh: '待提交选片栏 · 参考帧' },
+    { key: 'pending:try', scope: 'pending', role: 'try', labelZh: '待提交选片栏 · 试拍帧' },
+  ];
+  const CARD_SLOT_KEYS = CARD_SLOTS.map((s) => s.key);
+  const CARD_SLOT_META = Object.fromEntries(CARD_SLOTS.map((s) => [s.key, s]));
+
+  class HandoverCardError extends Error {
+    constructor(code, message) {
+      super(message || code);
+      this.name = 'HandoverCardError';
+      this.code = code;
+    }
+  }
+
+  const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+  function normalizeSha256(value) {
+    if (typeof value !== 'string') return null;
+    const hex = value.trim().toLowerCase();
+    return SHA256_HEX_RE.test(hex) ? hex : null;
+  }
+
+  function cloneMarks(marks) {
+    return (Array.isArray(marks) ? marks : []).map((p) => ({ x: Number(p.x), y: Number(p.y) }));
+  }
+
+  // Validate one card entry's three allowed payload fields. Returns the
+  // normalized entry or throws HandoverCardError.
+  function normalizeCardEntry(key, raw) {
+    if (!raw || typeof raw !== 'object') {
+      throw new HandoverCardError('card-entry-shape', '接班卡中 ' + key + ' 的条目结构无效');
+    }
+    const name = typeof raw.name === 'string' ? raw.name : '';
+    if (!name) {
+      throw new HandoverCardError('card-entry-name', '接班卡中 ' + key + ' 缺少原文件名');
+    }
+    const sha256 = normalizeSha256(raw.sha256);
+    if (!sha256) {
+      throw new HandoverCardError(
+        'card-entry-checksum',
+        '接班卡中 ' + key + ' 的内容校验值不是合法的 SHA-256（64 位十六进制）'
+      );
+    }
+    if (!Array.isArray(raw.marks) || raw.marks.length > 2) {
+      throw new HandoverCardError('card-entry-marks', '接班卡中 ' + key + ' 的标点坐标无效（每张图最多两个点）');
+    }
+    const marks = raw.marks.map((p, i) => {
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+        throw new HandoverCardError('card-entry-marks', '接班卡中 ' + key + ' 第 ' + (i + 1) + ' 个标点坐标不是有限数值');
+      }
+      return { x: p.x, y: p.y };
+    });
+    return { name, sha256, marks };
+  }
+
+  // Build a card object from `entries` shaped { [slotKey]: {name, sha256,
+  // marks} }. Entries are emitted in canonical slot order; missing slots are
+  // simply omitted.
+  function createHandoverCard(entries, issuedAt) {
+    const out = {};
+    for (const key of CARD_SLOT_KEYS) {
+      if (!entries || !Object.prototype.hasOwnProperty.call(entries, key)) continue;
+      out[key] = normalizeCardEntry(key, entries[key]);
+    }
+    if (Object.keys(out).length === 0) {
+      throw new HandoverCardError('card-empty', '没有可交接的图片：请先选片或成功换上一对图');
+    }
+    return {
+      format: CARD_FORMAT,
+      version: CARD_VERSION,
+      issuedAt: typeof issuedAt === 'string' && issuedAt ? issuedAt : new Date().toISOString(),
+      entries: out,
+    };
+  }
+
+  function serializeHandoverCard(card) {
+    return JSON.stringify(card, null, 2) + '\n';
+  }
+
+  // Parse and strictly validate a card's JSON text. Throws HandoverCardError
+  // with a Chinese, user-facing message on any problem.
+  function parseHandoverCard(text) {
+    let obj;
+    try {
+      obj = JSON.parse(typeof text === 'string' ? text : String(text));
+    } catch (_err) {
+      throw new HandoverCardError('card-json-invalid', '接班卡不是合法的 JSON 文件，可能已损坏或被改写');
+    }
+    if (!obj || typeof obj !== 'object') {
+      throw new HandoverCardError('card-json-invalid', '接班卡内容为空');
+    }
+    if (obj.format !== CARD_FORMAT) {
+      throw new HandoverCardError('card-format', '这不是本叠图页导出的接班卡（标识不匹配）');
+    }
+    if (obj.version !== CARD_VERSION) {
+      throw new HandoverCardError(
+        'card-version',
+        '不支持的接班卡版本：' + String(obj.version) + '（本页支持版本 ' + CARD_VERSION + '）'
+      );
+    }
+    if (!obj.entries || typeof obj.entries !== 'object' || Array.isArray(obj.entries)) {
+      throw new HandoverCardError('card-entries', '接班卡缺少 entries 条目');
+    }
+    const entries = {};
+    for (const key of Object.keys(obj.entries)) {
+      if (!CARD_SLOT_KEYS.includes(key)) {
+        throw new HandoverCardError('card-slot-unknown', '接班卡包含未知的交接位置：' + key);
+      }
+      entries[key] = normalizeCardEntry(key, obj.entries[key]);
+    }
+    if (Object.keys(entries).length === 0) {
+      throw new HandoverCardError('card-empty', '接班卡中没有任何图片条目');
+    }
+    return {
+      format: CARD_FORMAT,
+      version: CARD_VERSION,
+      issuedAt: typeof obj.issuedAt === 'string' ? obj.issuedAt : null,
+      entries,
+    };
+  }
+
+  // Route one imported file (already hashed) against a card.
+  //   slotKeys          : every card slot whose checksum equals the file's
+  //                       content hash (a renamed original lands here; the
+  //                       same bytes may legitimately fill both the committed
+  //                       and the pending slot for one role).
+  //   collisionSlotKeys : slots whose ORIGINAL FILE NAME equals this file's
+  //                       name but whose content checksum differs — the
+  //                       "same name, wrong image" case, which must still be
+  //                       treated as missing.
+  function routeCardFile(card, fileInfo) {
+    const name = fileInfo && typeof fileInfo.name === 'string' ? fileInfo.name : '';
+    const sha256 = normalizeSha256(fileInfo && fileInfo.sha256);
+    const slotKeys = [];
+    const collisionSlotKeys = [];
+    for (const key of CARD_SLOT_KEYS) {
+      const entry = card.entries[key];
+      if (!entry) continue;
+      if (sha256 && entry.sha256 === sha256) {
+        slotKeys.push(key);
+      } else if (name && entry.name === name) {
+        collisionSlotKeys.push(key);
+      }
+    }
+    return { slotKeys, collisionSlotKeys };
+  }
+
+  // Map sha256 -> all slot keys carrying that content (convenience for the
+  // ingestion planner).
+  function cardHashIndex(card) {
+    const index = new Map();
+    for (const key of CARD_SLOT_KEYS) {
+      const entry = card.entries[key];
+      if (!entry) continue;
+      const list = index.get(entry.sha256);
+      if (list) list.push(key);
+      else index.set(entry.sha256, [key]);
+    }
+    return index;
+  }
+
+  // ---- Pure synchronous SHA-256 (fallback / tests) -----------------------
+  // The browser prefers Web Crypto (crypto.subtle.digest); this implementation
+  // keeps card checksums available in the Node VM test harness and in any
+  // non-secure context where subtle is unavailable. Input is a Uint8Array (or
+  // array-like of bytes); output is lowercase hex.
+  const SHA256_K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+
+  function sha256Rotr(x, n) {
+    return (x >>> n) | (x << (32 - n));
+  }
+
+  function sha256Hex(input) {
+    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+    const byteLength = bytes.length;
+    // Padding: 0x80 then zeros, then 64-bit big-endian bit length.
+    const paddedLength = Math.ceil((byteLength + 9) / 64) * 64;
+    const buf = new Uint8Array(paddedLength);
+    buf.set(bytes);
+    buf[byteLength] = 0x80;
+    const view = new DataView(buf.buffer);
+    const bitLength = byteLength * 8;
+    view.setUint32(paddedLength - 8, Math.floor(bitLength / 0x100000000));
+    view.setUint32(paddedLength - 4, bitLength >>> 0);
+
+    const h = new Uint32Array([
+      0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+      0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ]);
+    const w = new Uint32Array(64);
+
+    for (let off = 0; off < paddedLength; off += 64) {
+      for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(off + i * 4);
+      for (let i = 16; i < 64; i += 1) {
+        const x = w[i - 15];
+        const y = w[i - 2];
+        const s0 = sha256Rotr(x, 7) ^ sha256Rotr(x, 18) ^ (x >>> 3);
+        const s1 = sha256Rotr(y, 17) ^ sha256Rotr(y, 19) ^ (y >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      let a = h[0], b = h[1], c = h[2], d = h[3];
+      let e = h[4], f = h[5], g = h[6], hh = h[7];
+      for (let i = 0; i < 64; i += 1) {
+        const s1 = sha256Rotr(e, 6) ^ sha256Rotr(e, 11) ^ sha256Rotr(e, 25);
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (hh + s1 + ch + SHA256_K[i] + w[i]) >>> 0;
+        const s0 = sha256Rotr(a, 2) ^ sha256Rotr(a, 13) ^ sha256Rotr(a, 22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (s0 + maj) >>> 0;
+        hh = g;
+        g = f;
+        f = e;
+        e = (d + t1) >>> 0;
+        d = c;
+        c = b;
+        b = a;
+        a = (t1 + t2) >>> 0;
+      }
+      h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0;
+      h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0;
+      h[4] = (h[4] + e) >>> 0; h[5] = (h[5] + f) >>> 0;
+      h[6] = (h[6] + g) >>> 0; h[7] = (h[7] + hh) >>> 0;
+    }
+    return Array.from(h, (x) => x.toString(16).padStart(8, '0')).join('');
+  }
+
+  function hexToBytes(hex) {
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < out.length; i += 1) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  }
+
+  function bytesToHex(bytes) {
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
   return {
     distance,
     marksCoincident,
@@ -193,5 +458,21 @@
     createSwapSession,
     createSlotRegistry,
     REASON_TEXT_ZH,
+    // handover cards
+    CARD_FORMAT,
+    CARD_VERSION,
+    CARD_SLOTS,
+    CARD_SLOT_KEYS,
+    CARD_SLOT_META,
+    HandoverCardError,
+    createHandoverCard,
+    serializeHandoverCard,
+    parseHandoverCard,
+    routeCardFile,
+    cardHashIndex,
+    normalizeSha256,
+    sha256Hex,
+    hexToBytes,
+    bytesToHex,
   };
 });

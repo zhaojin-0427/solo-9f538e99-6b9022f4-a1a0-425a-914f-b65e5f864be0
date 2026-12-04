@@ -176,4 +176,126 @@ function sessionlessBegin() {
   return sessionlessBegin.value;
 }
 
+// ---- handover card + content checksums -----------------------------------
+
+test('sha256Hex matches known digests (empty / abc / long sentence)', () => {
+  const enc = (s) => new TextEncoder().encode(s);
+  assert.equal(
+    core.sha256Hex(enc('')),
+    'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+  );
+  assert.equal(
+    core.sha256Hex(enc('abc')),
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+  );
+  assert.equal(
+    core.sha256Hex(enc('The quick brown fox jumps over the lazy dog')),
+    'd7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592'
+  );
+  // Byte-array input (not a string) and uppercase normalisation.
+  const bytes = core.hexToBytes('000102ff');
+  assert.equal(core.sha256Hex(bytes).length, 64);
+  assert.equal(core.normalizeSha256('  ' + 'A'.repeat(64) + ' '), 'a'.repeat(64));
+  assert.equal(core.normalizeSha256('nope'), null);
+});
+
+test('handover card round-trips name/checksum/marks and keeps canonical slot order', () => {
+  const card = core.createHandoverCard({
+    'pending:try': { name: 'try.png', sha256: 'b'.repeat(64), marks: [{ x: 12, y: 34 }] },
+    'committed:ref': { name: 'ref.png', sha256: 'a'.repeat(64), marks: [{ x: 1, y: 2 }, { x: 3, y: 4 }] },
+    'committed:try': { name: 'try2.png', sha256: 'c'.repeat(64), marks: [{ x: 5, y: 6 }] },
+  }, '2026-12-04T10:00:00.000Z');
+  assert.equal(card.format, core.CARD_FORMAT);
+  assert.equal(card.version, 1);
+  assert.deepEqual(Object.keys(card.entries), [
+    'committed:ref', 'committed:try', 'pending:try',
+  ]);
+  const text = core.serializeHandoverCard(card);
+  const back = core.parseHandoverCard(text);
+  assert.equal(back.issuedAt, '2026-12-04T10:00:00.000Z');
+  assert.deepEqual(back.entries['committed:ref'].marks, [{ x: 1, y: 2 }, { x: 3, y: 4 }]);
+  assert.equal(back.entries['pending:try'].name, 'try.png');
+  // Each entry carries ONLY name / sha256 / marks, and each mark only x/y:
+  // the card never embeds pixels, dimensions, transform or opacity.
+  for (const e of Object.values(back.entries)) {
+    assert.deepEqual(Object.keys(e).sort(), ['marks', 'name', 'sha256']);
+    for (const m of e.marks) assert.deepEqual(Object.keys(m).sort(), ['x', 'y']);
+  }
+  assert.ok(!/"transform"/.test(text) && !/"opacity"/.test(text) && !/"width"/.test(text));
+});
+
+test('handover card parser rejects malformed cards with stable codes', () => {
+  const good = core.createHandoverCard({
+    'committed:ref': { name: 'r.png', sha256: 'a'.repeat(64), marks: [] },
+  });
+  const expectCode = (text, code) => {
+    assert.throws(() => core.parseHandoverCard(text), (err) => err.code === code);
+  };
+  expectCode('not json{', 'card-json-invalid');
+  expectCode(JSON.stringify({ format: 'other', version: 1, entries: {} }), 'card-format');
+  expectCode(JSON.stringify({ format: core.CARD_FORMAT, version: 99, entries: {} }), 'card-version');
+  expectCode(JSON.stringify({ format: core.CARD_FORMAT, version: 1, entries: [] }), 'card-entries');
+  expectCode(JSON.stringify({
+    format: core.CARD_FORMAT, version: 1,
+    entries: { 'weird:slot': { name: 'x', sha256: 'a'.repeat(64), marks: [] } },
+  }), 'card-slot-unknown');
+  expectCode(JSON.stringify({
+    format: core.CARD_FORMAT, version: 1,
+    entries: { 'committed:ref': { name: '', sha256: 'a'.repeat(64), marks: [] } },
+  }), 'card-entry-name');
+  expectCode(JSON.stringify({
+    format: core.CARD_FORMAT, version: 1,
+    entries: { 'committed:ref': { name: 'r', sha256: 'zzz', marks: [] } },
+  }), 'card-entry-checksum');
+  expectCode(JSON.stringify({
+    format: core.CARD_FORMAT, version: 1,
+    entries: { 'committed:ref': { name: 'r', sha256: 'a'.repeat(64), marks: [{ x: NaN, y: 1 }] } },
+  }), 'card-entry-marks');
+  assert.throws(() => core.createHandoverCard({}), /没有可交接/);
+  // A valid card with zero marks on a pending slot is allowed (selection only).
+  const pendingOnly = core.parseHandoverCard(core.serializeHandoverCard(core.createHandoverCard({
+    'pending:ref': { name: 'p.png', sha256: 'f'.repeat(64), marks: [] },
+  })));
+  assert.equal(pendingOnly.entries['pending:ref'].marks.length, 0);
+  assert.ok(good);
+});
+
+test('routeCardFile recognises renamed originals by hash and same-name wrong as missing', () => {
+  const H_REF = '1'.repeat(64);
+  const H_TRY = '2'.repeat(64);
+  const H_WRONG = '3'.repeat(64);
+  const card = core.createHandoverCard({
+    'committed:ref': { name: 'ref.png', sha256: H_REF, marks: [{ x: 1, y: 1 }, { x: 2, y: 2 }] },
+    'committed:try': { name: 'try.png', sha256: H_TRY, marks: [{ x: 3, y: 3 }, { x: 4, y: 4 }] },
+    // Same bytes as committed:ref but a distinct pending slot (last submitted
+    // column equals the swapped pair): one imported file fills both slots.
+    'pending:ref': { name: 'ref.png', sha256: H_REF, marks: [{ x: 1, y: 1 }, { x: 2, y: 2 }] },
+  });
+
+  // Renamed copy of the reference original: hash match despite the new name,
+  // and it routes to BOTH slots carrying that content.
+  const renamed = core.routeCardFile(card, { name: '现场参考-改名.png', sha256: H_REF });
+  assert.deepEqual(renamed.slotKeys.sort(), ['committed:ref', 'pending:ref']);
+  assert.deepEqual(renamed.collisionSlotKeys, []);
+
+  // Correct try under a different name.
+  const tryFile = core.routeCardFile(card, { name: 'try-renamed.png', sha256: H_TRY });
+  assert.deepEqual(tryFile.slotKeys, ['committed:try']);
+
+  // Same file NAME as the reference but wrong content: no hash slot, and it
+  // is flagged as a name collision for every slot expecting that name.
+  const wrongName = core.routeCardFile(card, { name: 'ref.png', sha256: H_WRONG });
+  assert.deepEqual(wrongName.slotKeys, []);
+  assert.deepEqual(wrongName.collisionSlotKeys.sort(), ['committed:ref', 'pending:ref']);
+
+  // Completely unrelated content under an unrelated name.
+  const unrelated = core.routeCardFile(card, { name: 'detail-shot.png', sha256: '9'.repeat(64) });
+  assert.deepEqual(unrelated.slotKeys, []);
+  assert.deepEqual(unrelated.collisionSlotKeys, []);
+
+  const index = core.cardHashIndex(card);
+  assert.deepEqual(index.get(H_REF).sort(), ['committed:ref', 'pending:ref']);
+  assert.deepEqual(index.get(H_TRY), ['committed:try']);
+});
+
 console.log(`\n${passed} core tests passed`);

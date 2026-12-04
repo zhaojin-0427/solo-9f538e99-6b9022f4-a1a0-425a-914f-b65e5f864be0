@@ -185,3 +185,128 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .transform-info dt { color: var(--muted); font-size: 13px; }
 .transform-info dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+
+/* ---------- shift handover card ---------- */
+.handover {
+  margin: 22px 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px 18px;
+}
+
+.handover-intro { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+.handover-intro b { color: var(--text); font-weight: 600; }
+
+.handover-bar { gap: 12px; }
+
+.btn-primary {
+  background: var(--accent-2);
+  border-color: var(--accent-2);
+  color: #0c1620;
+  font-weight: 700;
+}
+.btn-primary:hover:not(:disabled) { border-color: #a8d8ef; }
+
+.handover-tip { color: var(--muted); font-size: 13px; }
+
+.handover-panel {
+  margin-top: 14px;
+  border-top: 1px dashed var(--line);
+  padding-top: 12px;
+}
+
+.handover-meta { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+.handover-meta code, .slot-file code {
+  color: var(--accent-2);
+  font-size: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 5px;
+  word-break: break-all;
+}
+
+.slot-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.slot-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 210px) 1fr;
+  grid-template-areas: "label file" "label state";
+  gap: 2px 14px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--muted);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 13px;
+}
+.slot-row .slot-label { grid-area: label; font-weight: 600; align-self: start; }
+.slot-row .slot-file { grid-area: file; color: var(--muted); }
+.slot-row .slot-state-text { grid-area: state; }
+.slot-row .slot-actual { color: var(--muted); }
+
+.slot-row.state-waiting { border-left-color: var(--error); }
+.slot-row.state-waiting .slot-state-text { color: var(--error); }
+.slot-row.state-matched { border-left-color: var(--accent); }
+.slot-row.state-matched .slot-state-text { color: var(--accent); }
+.slot-row.state-restored,
+.slot-row.state-loaded { border-left-color: var(--ok); }
+.slot-row.state-restored .slot-state-text,
+.slot-row.state-loaded .slot-state-text { color: var(--ok); }
+.slot-row.state-replaced { border-left-color: var(--accent); }
+.slot-row.state-replaced .slot-state-text { color: var(--accent); }
+.slot-row.state-kept { border-left-color: var(--accent-2); }
+.slot-row.state-kept .slot-state-text { color: var(--accent-2); }
+
+.handover-state {
+  margin: 10px 0 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.handover-state.is-missing { color: var(--error); border-color: rgba(224, 108, 108, 0.5); background: rgba(224, 108, 108, 0.08); }
+.handover-state.is-restored { color: var(--ok); border-color: rgba(127, 207, 154, 0.45); background: rgba(127, 207, 154, 0.07); }
+.handover-state.is-replaced { color: var(--accent); border-color: rgba(224, 164, 88, 0.45); background: rgba(224, 164, 88, 0.07); }
+.handover-state.is-kept { color: var(--accent-2); border-color: rgba(111, 183, 217, 0.45); background: rgba(111, 183, 217, 0.07); }
+
+.handover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+.batch-status { margin: 0; color: var(--muted); font-size: 13px; min-height: 20px; }
+.batch-status.error { color: var(--error); }
+.batch-status.ok { color: var(--ok); }
+.batch-status.busy { color: var(--accent-2); }
+
+.handover-log-wrap { margin-top: 12px; }
+.handover-log-wrap summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.handover-log {
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  max-height: 220px;
+  overflow: auto;
+  list-style: none;
+  background: #101318;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--muted);
+}
+.handover-log li { white-space: pre-wrap; word-break: break-all; }
+.handover-log .log-seq { color: var(--accent); display: inline-block; min-width: 34px; }
+.handover-log .log-event { color: var(--text); }
+.handover-log li.log-restored .log-event { color: var(--ok); font-weight: 700; }
+.handover-log li.log-read .log-event { color: var(--accent-2); }
